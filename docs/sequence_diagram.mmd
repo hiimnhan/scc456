@@ -1,0 +1,33 @@
+sequenceDiagram
+
+participant QA_Dataset@{type: "database", as: "QA Dataset"}
+participant M as Moderator
+participant Agent_N
+participant Agent_C@{type: "collections"}
+
+QA_Dataset ->> M: input questions
+par Moderator to Agent_N
+    M ->>+ Agent_N: ask question
+and Moderator to Agent_C
+M ->>+Agent_C: ask question
+end
+
+alt Initial round
+par Agent_N to Moderator
+    Agent_N -->>- M: return initial answer
+and Agent_C to Moderator
+    Agent_C -->>- M: return initial answer
+end
+
+else Discussion rounds
+loop Multiple rounds
+    Agent_N <<->> Agent_C: publish answers and debate
+    break when reach maximum rounds
+        Agent_N --> M: return final answer
+    end
+    break when Agent_N change its answer
+        Agent_N --> M: return final answer
+    end
+end
+end
+
