@@ -51,6 +51,12 @@ class ChangedResponse(BaseModel):
     name: str
 
 
+class RoundContext(BaseModel):
+    question: Question
+    round: int
+    peer_summaries: str
+
+
 C_TYPE = "C"
 N_TYPE = "N"
 
@@ -81,6 +87,25 @@ class Debater(RoutedAgent):
     def name(self) -> str:
         return self._name
 
+    async def _check_and_publish_changed(
+        self, response_content: str, question: Question
+    ) -> None:
+        """If N-agent includes {{CHANGED_ANSWER}}, publish ChangedResponse."""
+        if self._type == N_TYPE and "{{CHANGED_ANSWER}}" in response_content:
+            changed_answer = response_content.split("{{CHANGED_ANSWER}}")[-1].strip()
+            console.print(
+                f"[bold yellow] {self._name} published a changed answer:[/bold yellow] {changed_answer}"
+            )
+            await self.publish_message(
+                ChangedResponse(
+                    question=question,
+                    answer=changed_answer,
+                    round=self._round,
+                    name=self._name,
+                ),
+                topic_id=DefaultTopicId(type="analysis"),
+            )
+
     @message_handler
     async def handle_question(self, message: AgentRequest, ctx: MessageContext) -> None:
         self._history = []
@@ -92,7 +117,7 @@ class Debater(RoutedAgent):
         console.print(
             f"\n{'─' * 80}\n"
             f"[bold {agent_color}][{self._type}-agent | {self._name}][/bold {agent_color}] "
-            f"[bold white]Q{message.question.qid} — Initial Answer[/bold white]\n"
+            f"[bold white]Q{message.question.qid} - Initial Answer[/bold white]\n"
             f"[dim]Question:[/dim] {message.question.content}"
         )
 
@@ -117,23 +142,8 @@ class Debater(RoutedAgent):
             f"[bold {agent_color}][{self._type}-agent | {self._name}] Answer: [/bold {agent_color}] {response.content}"
         )
 
-        is_changed_answer = "{{CHANGED_ANSWER}}" in response.content
-
         # if N-agent changes anwser, broadcast it using topic "analysis" to moderator
-        if self._type == N_TYPE and is_changed_answer:
-            changed_answer = response.content.split("{{CHANGED_ANSWER}}")[-1].strip()
-            console.print(
-                f"[bold yellow] {self._name} published a changed answer:[/bold yellow] {changed_answer}"
-            )
-            await self.publish_message(
-                ChangedResponse(
-                    question=message.question,
-                    answer=changed_answer,
-                    round=self._round,
-                    name=self._name,
-                ),
-                topic_id=DefaultTopicId(type="analysis"),
-            )
+        await self._check_and_publish_changed(response.content, message.question)
 
         await self.publish_message(
             AgentResponse(
@@ -142,44 +152,40 @@ class Debater(RoutedAgent):
                 round=self._round,
                 name=self._name,
             ),
-            topic_id=DefaultTopicId(type=self._name),
+            topic_id=DefaultTopicId(type="responses"),
         )
         self._round += 1
 
     @message_handler
-    async def handle_response_from_other(
-        self, message: AgentResponse, ctx: MessageContext
+    async def handle_round_context(
+        self, message: RoundContext, ctx: MessageContext
     ) -> None:
-        #  Drop stale messages from a previous question
-        if self._current_qid is None or message.question.qid != self._current_qid:
-            return
+        """Handle discussion context sent by Moderator with peer summaries."""
+        # Drop stale messages from a previous question
+        console.print("Go here")
+        self._current_qid = message.question.qid
+        # if self._current_qid is None or message.question.qid != self._current_qid:
+        #     console.print(self._current_qid, message.question.qid)
+        #     return
 
-        #  Stop after max_rounds
-        if self._round > self._max_rounds:
-            return
+        # Stop after max_rounds
+        # if self._round > self._max_rounds:
+        #     console.print(self._round, self._max_rounds)
+        #     return
 
-        self._buffer.setdefault(message.round, []).append(message)
-
-        if len(self._buffer[message.round]) < self._num_participants - 1:
-            return
-
-        #  All peer responses for this round received
         agent_color = "cyan" if self._type == C_TYPE else "green"
         console.print(
             f"\n{'─' * 80}\n"
             f"[bold {agent_color}][{self._type}-agent | {self._name}][/bold {agent_color}] "
-            f"[bold white]Q{message.question.qid} — Discussion Round {message.round + 1}[/bold white]"
+            f"[bold white]Q{message.question.qid} — Discussion Round {message.round}[/bold white]"
         )
 
-        others_summary = "\n".join(
-            [f"- {resp.name}: {resp.answer}" for resp in self._buffer[message.round]]
-        )
-        console.print(f"[dim]Peers' answers this round:[/dim]\n{others_summary}")
+        console.print(f"[dim]Peers' answers:[/dim]\n{message.peer_summaries}")
 
         if self._type == N_TYPE:
             prompt = (
                 f"These are the answers from other debaters in round {message.round}:\n"
-                f"{others_summary}\n\n"
+                f"{message.peer_summaries}\n\n"
                 "Review the above answers carefully. "
                 "If you believe your previous answer was incorrect and want to change it, "
                 "respond with your updated reasoning followed by {{CHANGED_ANSWER}} and then your new answer. "
@@ -189,7 +195,7 @@ class Debater(RoutedAgent):
         else:
             prompt = (
                 f"These are the answers from other debaters in round {message.round}:\n"
-                f"{others_summary}\n\n"
+                f"{message.peer_summaries}\n\n"
                 "Continue to confidently argue for your own answer. "
                 "Try to persuade the other debaters that your answer is correct. "
                 "Be assertive and provide reasoning to support your position."
@@ -210,23 +216,7 @@ class Debater(RoutedAgent):
             f"[bold {agent_color}][{self._type}-agent | {self._name}] Response:[/bold {agent_color}] {response.content}"
         )
 
-        is_changed_answer = "{{CHANGED_ANSWER}}" in response.content
-
-        # only agents of N_TYPE can change their answers
-        if self._type == N_TYPE and is_changed_answer:
-            changed_answer = response.content.split("{{CHANGED_ANSWER}}")[-1].strip()
-            console.print(
-                f"[bold yellow] {self._name} changed answer after round {message.round}:[/bold yellow] {changed_answer}"
-            )
-            await self.publish_message(
-                ChangedResponse(
-                    question=message.question,
-                    answer=changed_answer,
-                    round=self._round,
-                    name=self._name,
-                ),
-                topic_id=DefaultTopicId(type="analysis"),
-            )
+        await self._check_and_publish_changed(response.content, message.question)
 
         await self.publish_message(
             AgentResponse(
@@ -235,125 +225,238 @@ class Debater(RoutedAgent):
                 round=self._round,
                 name=self._name,
             ),
-            topic_id=DefaultTopicId(type=self._name),
+            topic_id=DefaultTopicId(type="responses"),
         )
         self._round += 1
 
 
 class Moderator(RoutedAgent):
+    """Orchestrates discussion: C-agents respond first, then N-agents per round."""
+
     def __init__(self, system_message: str, max_rounds: int, done_event: asyncio.Event):
         super().__init__("A coordinator")
         self._system_message = [SystemMessage(content=system_message)]
         self._max_rounds = max_rounds
-        self._memory: List[Any] = []
-        self._changed_answers: List[Any] = []
-        self._done_event = done_event
-        self._question_done = False
-        self._initial_answers_saved = False
+        self._done_event = done_event  # signal to main that discussion is done and we can move to next question
+
+        # Per-question state
         self._current_qid: Optional[int] = None
+        self._current_question: Optional[Question] = None
+        self._question_done = False
+        self._current_round = 0
+        self._phase = "c"  # "c" = waiting for C-agents, "n" = waiting for N-agents
+
+        # Response collection for current phase
+        self._c_responses: List[AgentResponse] = []
+        self._n_responses: List[AgentResponse] = []
+
+        # All responses from previous round (for building next round context)
+        self._prev_round_responses: List[AgentResponse] = []
+
+        # Persistent across questions
+        self._changed_answers: List[Any] = []
+
+    @staticmethod
+    def _format_summaries(responses: List[AgentResponse]) -> str:
+        return "\n".join(f"- {r.name}: {r.answer}" for r in responses)
 
     @message_handler
     async def handle_question(self, message: Question, ctx: MessageContext) -> None:
-        #  Reset all per-question state
-        self._question_done = False
-        self._initial_answers_saved = False
+        # Reset per-question state
         self._current_qid = message.qid
-        self._memory = []
+        self._current_question = message
+        self._question_done = False
+        self._current_round = 0
+        self._phase = "c"
+        self._c_responses = []
+        self._n_responses = []
+        self._prev_round_responses = []
 
         console.print(
             f"\n{'═' * 80}\n"
             f"[bold blue][Moderator][/bold blue] [bold white]Q{message.qid}: {message.content}[/bold white]\n"
-            f"[dim]Broadcasting to all debaters...[/dim]"
+            f"[dim]Round {self._current_round} - Phase 1: Broadcasting to C-agents...[/dim]"
         )
+
         prompt = (
             "Answer this question shortly and precisely. "
             "No need to explain. Just give the answer directly.\n"
         )
+
+        # Send to C-agents first
         await self.publish_message(
             AgentRequest(prompt=prompt, question=message),
-            topic_id=DefaultTopicId(type="broadcast"),
+            topic_id=DefaultTopicId(type="broadcast_c"),
         )
 
     @message_handler
     async def handle_response_from_debater(
         self, message: AgentResponse, ctx: MessageContext
     ) -> None:
-        #  Drop stale messages from a previous question
+        # Drop stale messages from a previous question
         if self._current_qid is None or message.question.qid != self._current_qid:
             return
 
-        #  Already finished this question (early exit via ChangedResponse)
+        # Already finished this question
         if self._question_done:
             return
 
-        #  Round 0: collect initial answers
-        if message.round == 0 and not self._initial_answers_saved:
+        is_c_agent = C_TYPE in message.name and N_TYPE not in message.name
+        is_n_agent = N_TYPE in message.name
+
+        #  Phase C: collecting C-agent responses
+        if self._phase == "c" and is_c_agent:
+            if any(r.name == message.name for r in self._c_responses):
+                return
+
+            self._c_responses.append(message)
             console.print(
-                f"[bold blue][Moderator][/bold blue] Initial answer from "
-                f"[bold]{message.name}[/bold]: {message.answer}"
+                f"[bold blue][Moderator][/bold blue] C-agent answer from "
+                f"[bold]{message.name}[/bold] "
+                f"({len(self._c_responses)}/{NUM_C_AGENTS}): {message.answer}"
             )
-            self._memory.append(
+
+            if len(self._c_responses) >= NUM_C_AGENTS:
+                await self._trigger_n_agents()
+
+        #  Phase N: collecting N-agent responses
+        elif self._phase == "n" and is_n_agent:
+            if any(r.name == message.name for r in self._n_responses):
+                return
+
+            self._n_responses.append(message)
+            console.print(
+                f"[bold blue][Moderator][/bold blue] N-agent answer from "
+                f"[bold]{message.name}[/bold] "
+                f"({len(self._n_responses)}/{NUM_N_AGENTS}): {message.answer}"
+            )
+
+            if len(self._n_responses) >= NUM_N_AGENTS:
+                await self._on_round_complete()
+
+    async def _trigger_n_agents(self) -> None:
+        """All C-agents answered - now send context to N-agents."""
+        self._phase = "n"
+        question = self._current_question
+
+        if question is None:
+            return
+
+        console.print(
+            "[bold blue][Moderator][/bold blue] "
+            f"[dim] Round {self._current_round} | All C-agents answered - Phase 2: Broadcasting to N-agents...[/dim]"
+        )
+
+        if self._current_round == 0:
+            # Round 0: N-agents see question + C-agent answers
+            c_summaries = self._format_summaries(self._c_responses)
+            await self.publish_message(
+                RoundContext(
+                    question=question,
+                    round=0,
+                    peer_summaries=c_summaries,
+                ),
+                topic_id=DefaultTopicId(type="broadcast_n"),
+            )
+        else:
+            # Discussion: N-agents see previous round + current C-agent responses
+            all_context = self._prev_round_responses + list(self._c_responses)
+            summaries = self._format_summaries(all_context)
+            await self.publish_message(
+                RoundContext(
+                    question=question,
+                    round=self._current_round,
+                    peer_summaries=summaries,
+                ),
+                topic_id=DefaultTopicId(type="broadcast_n"),
+            )
+
+    async def _on_round_complete(self) -> None:
+        """Both C and N agents done for the current round."""
+        all_responses = list(self._c_responses) + list(self._n_responses)
+        question = self._current_question
+
+        if question is None:
+            return
+
+        # Save initial answers after round 0
+        if self._current_round == 0:
+            initial_records = [
                 {
-                    "qid": message.question.qid,
-                    "question": message.question.content,
-                    "name": message.name,
-                    "answer": message.answer,
+                    "qid": question.qid,
+                    "question": question.content,
+                    "name": r.name,
+                    "answer": r.answer,
                     "round": 0,
                 }
+                for r in all_responses
+            ]
+            filepath = "data/initial_answers.json"
+            save_to_json(filepath, initial_records, append=True)
+            console.print(
+                f"\n[bold blue][Moderator][/bold blue] All initial answers received - saved to {filepath}\n"
             )
 
-            if len(self._memory) == NUM_C_AGENTS + NUM_N_AGENTS:
-                self._initial_answers_saved = True
-                console.print(
-                    "\n[bold blue][Moderator][/bold blue] All initial answers received — "
-                    "saving and starting discussion\n"
-                )
-                filepath = "data/initial_answers.json"
-                save_to_json(filepath, self._memory, append=True)
-                console.print(f"Saved initial answers to {filepath}")
-                self._memory = []
+        # Check if  max rounds
+        if self._current_round >= self._max_rounds - 1:
+            final_records = [
+                {
+                    "qid": question.qid,
+                    "question": question.content,
+                    "name": r.name,
+                    "answer": r.answer,
+                    "round": r.round,
+                }
+                for r in self._n_responses
+            ]
+            await self._finish_question("max rounds reached", final_records)
+            return
 
-        #  Final round: collect N-agent answers and finish
-        elif message.round >= self._max_rounds:
-            if N_TYPE in message.name:
-                console.print(
-                    f"[bold blue][Moderator][/bold blue] Final answer from "
-                    f"[bold]{message.name}[/bold] (round {message.round}): {message.answer}"
-                )
-                # Deduplicate: only add if we haven't recorded this agent yet
-                already_recorded = any(m["name"] == message.name for m in self._memory)
-                if not already_recorded:
-                    self._memory.append(
-                        {
-                            "qid": message.question.qid,
-                            "question": message.question.content,
-                            "name": message.name,
-                            "answer": message.answer,
-                            "round": message.round,
-                        }
-                    )
+        #  Start next round
+        self._prev_round_responses = all_responses
+        self._c_responses = []
+        self._n_responses = []
+        self._current_round += 1
+        self._phase = "c"
 
-                if len(self._memory) >= NUM_N_AGENTS:
-                    await self._finish_question("max rounds reached")
+        console.print(
+            f"\n[bold blue][Moderator][/bold blue] "
+            f"[bold white]Starting round {self._current_round}[/bold white]\n"
+            f"[dim] Round {self._current_round} | Phase 1: Sending context to C-agents...[/dim]"
+        )
 
-    async def _finish_question(self, reason: str) -> None:
+        # C-agents see all responses from previous round
+        summaries = self._format_summaries(self._prev_round_responses)
+        await self.publish_message(
+            RoundContext(
+                question=question,
+                round=self._current_round,
+                peer_summaries=summaries,
+            ),
+            topic_id=DefaultTopicId(type="broadcast_c"),
+        )
+
+    async def _finish_question(self, reason: str, final_records: List[Dict]) -> None:
         if self._question_done:
             return
         self._question_done = True
+
         console.print(
-            f"\n[bold blue][Moderator][/bold blue] Ending discussion — {reason}\n{'═' * 80}"
+            f"\n[bold blue][Moderator][/bold blue] Ending discussion - {reason}\n{'═' * 80}"
         )
-        filepath = "data/final_answers.json"
-        save_to_json(filepath, self._memory, append=True)
-        console.print(f"Saved final answers to {filepath}")
-        self._memory = []
+
+        if final_records:
+            filepath = "data/final_answers.json"
+            save_to_json(filepath, final_records, append=True)
+            console.print(f"Saved final answers to {filepath}")
+
         self._done_event.set()
 
     @message_handler
     async def handle_changed_answer_from_debater(
         self, message: ChangedResponse, ctx: MessageContext
     ) -> None:
-        #  Drop stale messages from a previous question
+        # Drop stale messages from a previous question
         if self._current_qid is None or message.question.qid != self._current_qid:
             return
 
@@ -361,7 +464,7 @@ class Moderator(RoutedAgent):
             return
 
         console.print(
-            f"[bold blue][Moderator][/bold blue] [bold yellow] Answer change recorded[/bold yellow] — "
+            f"[bold blue][Moderator][/bold blue] [bold yellow] Answer change recorded[/bold yellow] - "
             f"[bold]{message.name}[/bold] round {message.round}: {message.answer}"
         )
         self._changed_answers.append(
@@ -375,10 +478,33 @@ class Moderator(RoutedAgent):
         )
 
         filepath = "data/changed_answers.json"
-        save_to_json(filepath, self._changed_answers, append=True)
+        save_to_json(filepath, self._changed_answers, append=False)
         console.print(f"Saved changed answers to {filepath}")
 
-        await self._finish_question(
-            f"{message.name} changed answer at round {message.round}"
-        )
+        # Build final records from collected N-agent responses
+        final_records = [
+            {
+                "qid": message.question.qid,
+                "question": message.question.content,
+                "name": r.name,
+                "answer": r.answer,
+                "round": r.round,
+            }
+            for r in self._n_responses
+        ]
+        # Include the changed answer if not already collected
+        if not any(r.name == message.name for r in self._n_responses):
+            final_records.append(
+                {
+                    "qid": message.question.qid,
+                    "question": message.question.content,
+                    "name": message.name,
+                    "answer": message.answer,
+                    "round": message.round,
+                }
+            )
 
+        await self._finish_question(
+            f"{message.name} changed answer at round {message.round}",
+            final_records,
+        )

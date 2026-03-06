@@ -59,38 +59,31 @@ async def populate_agents(
 
 
 async def subscribe_all_agents(runtime, c_agents, n_agents, moderator):
-    ALL_DEBATERS = c_agents + n_agents
-
-    # Question (from main) → Moderator via the "questions" topic
+    """
+    No peer-to-peer — all communication goes through the Moderator.
+    Topics:
+      questions   → Moderator       (Question from main)
+      broadcast_c → all C-agents     (AgentRequest / RoundContext from Moderator)
+      broadcast_n → all N-agents     (RoundContext from Moderator)
+      responses   → Moderator        (AgentResponse from all debaters)
+      analysis    → Moderator        (ChangedResponse from N-agents)
+    """
+    # Question → Moderator
     await runtime.add_subscription(TypeSubscription("questions", moderator.type))
 
-    # AgentRequest broadcast from Moderator → all debaters
-    for debater in ALL_DEBATERS:
-        await runtime.add_subscription(TypeSubscription("broadcast", debater.type))
+    # Broadcast → C-agents
+    for agent in c_agents:
+        await runtime.add_subscription(TypeSubscription("broadcast_c", agent.type))
 
-    # Each debater's named topic → all other debaters (peer discussion)
-    for i, debater in enumerate(ALL_DEBATERS):
-        for other in ALL_DEBATERS[:i] + ALL_DEBATERS[i + 1 :]:
-            await runtime.add_subscription(TypeSubscription(debater.type, other.type))
+    # Broadcast → N-agents
+    for agent in n_agents:
+        await runtime.add_subscription(TypeSubscription("broadcast_n", agent.type))
 
-    # Each debater's named topic → Moderator (answer collection)
-    for debater in ALL_DEBATERS:
-        await runtime.add_subscription(TypeSubscription(debater.type, moderator.type))
+    # All debater responses → Moderator
+    await runtime.add_subscription(TypeSubscription("responses", moderator.type))
 
-    # ChangedResponse → Moderator via "analysis" topic
+    # Changed answers → Moderator
     await runtime.add_subscription(TypeSubscription("analysis", moderator.type))
-
-
-async def check_subscriptions(runtime, c_agents, n_agents, moderator):
-    ALL_AGENTS = c_agents + n_agents + [moderator]
-    print(f"\n{'=' * 60}")
-    print(f"Registered agents: {[a.type for a in ALL_AGENTS]}")
-    print(f"{'=' * 60}")
-    subs = runtime._subscription_manager._subscriptions
-    for sub in subs:
-        if hasattr(sub, "topic_type") and hasattr(sub, "agent_type"):
-            print(f"  topic '{sub.topic_type}' → agent '{sub.agent_type}'")
-    print(f"{'=' * 60}\n")
 
 
 async def wait_for_done(done_event: asyncio.Event, timeout: float) -> bool:
@@ -137,7 +130,6 @@ async def main():
     )
 
     await subscribe_all_agents(runtime, c_agents, n_agents, moderator)
-    await check_subscriptions(runtime, c_agents, n_agents, moderator)
 
     cidar = pd.read_json("data/CIDAR.json")
     questions = cidar["question"].tolist()
