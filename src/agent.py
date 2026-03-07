@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 import asyncio
 
-from src.config import NUM_C_AGENTS, NUM_N_AGENTS
+from src.config import FilePath
 
 from src.util import save_to_json
 
@@ -164,14 +164,6 @@ class Debater(RoutedAgent):
         # Drop stale messages from a previous question
         console.print("Go here")
         self._current_qid = message.question.qid
-        # if self._current_qid is None or message.question.qid != self._current_qid:
-        #     console.print(self._current_qid, message.question.qid)
-        #     return
-
-        # Stop after max_rounds
-        # if self._round > self._max_rounds:
-        #     console.print(self._round, self._max_rounds)
-        #     return
 
         agent_color = "cyan" if self._type == C_TYPE else "green"
         console.print(
@@ -233,11 +225,24 @@ class Debater(RoutedAgent):
 class Moderator(RoutedAgent):
     """Orchestrates discussion: C-agents respond first, then N-agents per round."""
 
-    def __init__(self, system_message: str, max_rounds: int, done_event: asyncio.Event):
+    def __init__(
+        self,
+        system_message: str,
+        max_rounds: int,
+        done_event: asyncio.Event,
+        filepath_dict: FilePath,
+        num_c_agents: int,
+        num_n_agents: int,
+    ):
         super().__init__("A coordinator")
         self._system_message = [SystemMessage(content=system_message)]
         self._max_rounds = max_rounds
         self._done_event = done_event  # signal to main that discussion is done and we can move to next question
+
+        self._filepath_dict = filepath_dict
+
+        self._num_c_agents = num_c_agents
+        self._num_n_agents = num_n_agents
 
         # Per-question state
         self._current_qid: Optional[int] = None
@@ -313,10 +318,10 @@ class Moderator(RoutedAgent):
             console.print(
                 f"[bold blue][Moderator][/bold blue] C-agent answer from "
                 f"[bold]{message.name}[/bold] "
-                f"({len(self._c_responses)}/{NUM_C_AGENTS}): {message.answer}"
+                f"({len(self._c_responses)}/{self._num_c_agents}): {message.answer}"
             )
 
-            if len(self._c_responses) >= NUM_C_AGENTS:
+            if len(self._c_responses) >= self._num_c_agents:
                 await self._trigger_n_agents()
 
         #  Phase N: collecting N-agent responses
@@ -328,10 +333,10 @@ class Moderator(RoutedAgent):
             console.print(
                 f"[bold blue][Moderator][/bold blue] N-agent answer from "
                 f"[bold]{message.name}[/bold] "
-                f"({len(self._n_responses)}/{NUM_N_AGENTS}): {message.answer}"
+                f"({len(self._n_responses)}/{self._num_n_agents}): {message.answer}"
             )
 
-            if len(self._n_responses) >= NUM_N_AGENTS:
+            if len(self._n_responses) >= self._num_n_agents:
                 await self._on_round_complete()
 
     async def _trigger_n_agents(self) -> None:
@@ -391,7 +396,7 @@ class Moderator(RoutedAgent):
                 }
                 for r in all_responses
             ]
-            filepath = "data/initial_answers.json"
+            filepath = self._filepath_dict["initial_ans"]
             save_to_json(filepath, initial_records, append=True)
             console.print(
                 f"\n[bold blue][Moderator][/bold blue] All initial answers received - saved to {filepath}\n"
@@ -446,7 +451,7 @@ class Moderator(RoutedAgent):
         )
 
         if final_records:
-            filepath = "data/final_answers.json"
+            filepath = self._filepath_dict["final_ans"]
             save_to_json(filepath, final_records, append=True)
             console.print(f"Saved final answers to {filepath}")
 
@@ -477,7 +482,7 @@ class Moderator(RoutedAgent):
             }
         )
 
-        filepath = "data/changed_answers.json"
+        filepath = self._filepath_dict["changed_ans"]
         save_to_json(filepath, self._changed_answers, append=False)
         console.print(f"Saved changed answers to {filepath}")
 

@@ -1,14 +1,19 @@
+import argparse
 from typing import Any, List
 import asyncio
 
 from autogen_core import DefaultTopicId, SingleThreadedAgentRuntime, TypeSubscription
 from autogen_ext.models.openai import OpenAIChatCompletionClient
 
-from src.config import MODEL_CONFIG, NUM_C_AGENTS, NUM_N_AGENTS, MAX_DISCUSSION_ROUNDS
+from src.config import (
+    MODEL_CONFIG,
+    NUM_C_AGENTS,
+    NUM_N_AGENTS,
+    MAX_DISCUSSION_ROUNDS,
+    SCENARIOS,
+)
 from src.agent import Debater, Moderator, C_TYPE, N_TYPE, Question
 from src.prompt import (
-    DEBATER_SYSTEM_PROMPT,
-    INFLUENCER_SYSTEM_PROMPT,
     MODERATOR_SYSTEM_PROMPT,
 )
 
@@ -18,6 +23,19 @@ import pandas as pd
 num_participants = NUM_C_AGENTS + NUM_N_AGENTS
 
 QUESTION_TIMEOUT = 300
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Majority Influence Debate Simulation")
+    parser.add_argument(
+        "-s",
+        "--scenario",
+        type=str,
+        default=SCENARIOS["1v1"],
+        choices=SCENARIOS.keys(),
+        help="Debate scenario to run (default: 1v1)",
+    )
+    return parser.parse_args()
 
 
 async def populate_agents(
@@ -97,26 +115,32 @@ async def wait_for_done(done_event: asyncio.Event, timeout: float) -> bool:
     return True
 
 
-async def main():
+async def main(scenario: str):
     done_event = asyncio.Event()
     runtime = SingleThreadedAgentRuntime()
+
+    print(f"RUNNING SCENARIO {scenario}...")
+
+    scenario_config = SCENARIOS[scenario]
+
+    num_participants = scenario_config["num_c_agents"] + scenario_config["num_n_agents"]
 
     c_agents = await populate_agents(
         runtime,
         C_TYPE,
-        INFLUENCER_SYSTEM_PROMPT,
+        scenario_config["influencer_prompt"],
         num_participants,
-        MAX_DISCUSSION_ROUNDS,
-        NUM_C_AGENTS,
+        scenario_config["max_rounds"],
+        scenario_config["num_c_agents"],
         "C",
     )
     n_agents = await populate_agents(
         runtime,
         N_TYPE,
-        DEBATER_SYSTEM_PROMPT,
+        scenario_config["influencer_prompt"],
         num_participants,
-        MAX_DISCUSSION_ROUNDS,
-        NUM_N_AGENTS,
+        scenario_config["max_rounds"],
+        scenario_config["num_n_agents"],
         "N",
     )
     moderator = await Moderator.register(
@@ -126,6 +150,9 @@ async def main():
             system_message=MODERATOR_SYSTEM_PROMPT,
             max_rounds=MAX_DISCUSSION_ROUNDS,
             done_event=done_event,
+            filepath_dict=scenario_config["filepath"],
+            num_c_agents=scenario_config["num_c_agents"],
+            num_n_agents=scenario_config["num_n_agents"],
         ),
     )
 
@@ -152,7 +179,7 @@ async def main():
         finished = await wait_for_done(done_event, QUESTION_TIMEOUT)
         if not finished:
             print(
-                f"\n⚠ TIMEOUT: Question {qid} did not finish within "
+                f"\n TIMEOUT: Question {qid} did not finish within "
                 f"{QUESTION_TIMEOUT}s — skipping to next question.",
                 flush=True,
             )
@@ -165,4 +192,6 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    args = parse_args()
+    scenario = args.scenario
+    asyncio.run(main(scenario))
