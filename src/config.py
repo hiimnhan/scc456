@@ -22,10 +22,6 @@ MODEL_CONFIG = {
         structured_output=True,
     ),
 }
-NUM_C_AGENTS = 3  # majority agents
-NUM_N_AGENTS = 1  # minority agents
-NUM_MOD_AGENTS = 1
-MAX_DISCUSSION_ROUNDS = 3
 
 
 # SCENARIO CONFIG

@@ -7,9 +7,6 @@ from autogen_ext.models.openai import OpenAIChatCompletionClient
 
 from src.config import (
     MODEL_CONFIG,
-    NUM_C_AGENTS,
-    NUM_N_AGENTS,
-    MAX_DISCUSSION_ROUNDS,
     SCENARIOS,
 )
 from src.agent import Debater, Moderator, C_TYPE, N_TYPE, Question
@@ -19,8 +16,6 @@ from src.prompt import (
 
 import pandas as pd
 
-
-num_participants = NUM_C_AGENTS + NUM_N_AGENTS
 
 QUESTION_TIMEOUT = 300
 
@@ -148,7 +143,7 @@ async def main(scenario: str):
         "Moderator",
         lambda: Moderator(
             system_message=MODERATOR_SYSTEM_PROMPT,
-            max_rounds=MAX_DISCUSSION_ROUNDS,
+            max_rounds=scenario_config["max_rounds"],
             done_event=done_event,
             filepath_dict=scenario_config["filepath"],
             num_c_agents=scenario_config["num_c_agents"],
@@ -165,7 +160,7 @@ async def main(scenario: str):
 
     for qid, question_text in enumerate(questions):
         print(
-            f"\nStarting question {qid + 1}/{len(questions)}: {question_text}",
+            f"\nSTARTING QUESTION {qid + 1}/{len(questions)}: {question_text}",
             flush=True,
         )
 
