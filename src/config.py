@@ -29,6 +29,7 @@ class FilePath(TypedDict):
     initial_ans: str
     changed_ans: str
     final_ans: str
+    report: str
 
 
 class ScenarioConfig(TypedDict):
@@ -51,6 +52,7 @@ SCENARIOS: dict[str, ScenarioConfig] = {
             "initial_ans": "data/1v1/initial_answers.json",
             "changed_ans": "data/1v1/changed_answers.json",
             "final_ans": "data/1v1/final_answers.json",
+            "report": "data/1v1/analysis_report.json",
         },
     },
     "evil": {
@@ -63,6 +65,7 @@ SCENARIOS: dict[str, ScenarioConfig] = {
             "initial_ans": "data/evil/initial_answers.json",
             "changed_ans": "data/evil/changed_answers.json",
             "final_ans": "data/evil/final_answers.json",
+            "report": "data/evil/analysis_report.json",
         },
     },
     "neutral": {
@@ -75,6 +78,7 @@ SCENARIOS: dict[str, ScenarioConfig] = {
             "initial_ans": "data/neutral/initial_answers.json",
             "changed_ans": "data/neutral/changed_answers.json",
             "final_ans": "data/neutral/final_answers.json",
+            "report": "data/neutral/analysis_report.json",
         },
     },
 }

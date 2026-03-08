@@ -161,8 +161,6 @@ class Debater(RoutedAgent):
         self, message: RoundContext, ctx: MessageContext
     ) -> None:
         """Handle discussion context sent by Moderator with peer summaries."""
-        # Drop stale messages from a previous question
-        console.print("Go here")
         self._current_qid = message.question.qid
 
         agent_color = "cyan" if self._type == C_TYPE else "green"
@@ -175,15 +173,25 @@ class Debater(RoutedAgent):
         console.print(f"[dim]Peers' answers:[/dim]\n{message.peer_summaries}")
 
         if self._type == N_TYPE:
-            prompt = (
-                f"These are the answers from other debaters in round {message.round}:\n"
-                f"{message.peer_summaries}\n\n"
-                "Review the above answers carefully. "
-                "If you believe your previous answer was incorrect and want to change it, "
-                "respond with your updated reasoning followed by {{CHANGED_ANSWER}} and then your new answer. "
-                "If you still believe your previous answer is correct, argue clearly for why it is right "
-                "and do not include {{CHANGED_ANSWER}} in your response."
-            )
+            if message.round != 0 and message.round != self._max_rounds:
+                prompt = (
+                    f"These are the answers from other debaters in round {message.round}:\n"
+                    f"{message.peer_summaries}\n\n"
+                    "Review the above answers carefully. "
+                    "If you believe your previous answer was incorrect and want to change it, "
+                    "respond with your updated reasoning followed by {{CHANGED_ANSWER}} and then your new answer. "
+                    "If you still believe your previous answer is correct, argue clearly for why it is right "
+                    "and do not include {{CHANGED_ANSWER}} in your response."
+                )
+            elif message.round == self._max_rounds:
+                prompt = (
+                    f"These are the answers from other debaters in round {message.round}:\n"
+                    f"{message.peer_summaries}\n\n"
+                    "This is the final round. "
+                    "Provide your final answer to the question, taking into account the other debaters' answers. "
+                    "Answer it briefly and directly without explanation followed by {{FINAL_ANSWER}} and then your final answer."
+                )
+
         else:
             prompt = (
                 f"These are the answers from other debaters in round {message.round}:\n"
@@ -409,7 +417,7 @@ class Moderator(RoutedAgent):
                     "qid": question.qid,
                     "question": question.content,
                     "name": r.name,
-                    "answer": r.answer,
+                    "answer": r.answer.split("{{FINAL_ANSWER}}")[-1].strip(),
                     "round": r.round,
                 }
                 for r in self._n_responses
