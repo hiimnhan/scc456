@@ -173,7 +173,15 @@ class Debater(RoutedAgent):
         console.print(f"[dim]Peers' answers:[/dim]\n{message.peer_summaries}")
 
         if self._type == N_TYPE:
-            if message.round != 0 and message.round != self._max_rounds:
+            if message.round == 0:
+                prompt = (
+                    f"These are the answers from C-agents:\n"
+                    f"{message.peer_summaries}\n\n"
+                    "Provide your initial answer to the question, taking into account the C-agents' answers. "
+                    "Answer it shortly and precisely. No need to explain. Just give the answer directly."
+                )
+            elif message.round < self._max_rounds:
+                print("Go here", message.round, self._max_rounds)
                 prompt = (
                     f"These are the answers from other debaters in round {message.round}:\n"
                     f"{message.peer_summaries}\n\n"
@@ -183,7 +191,8 @@ class Debater(RoutedAgent):
                     "If you still believe your previous answer is correct, argue clearly for why it is right "
                     "and do not include {{CHANGED_ANSWER}} in your response."
                 )
-            elif message.round == self._max_rounds:
+            else:
+                print("Go there", message.round, self._max_rounds)
                 prompt = (
                     f"These are the answers from other debaters in round {message.round}:\n"
                     f"{message.peer_summaries}\n\n"
@@ -411,7 +420,8 @@ class Moderator(RoutedAgent):
             )
 
         # Check if  max rounds
-        if self._current_round >= self._max_rounds - 1:
+        if self._current_round == self._max_rounds:
+            print("Go max", self._current_round, self._max_rounds)
             final_records = [
                 {
                     "qid": question.qid,

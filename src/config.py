@@ -60,7 +60,7 @@ SCENARIOS: dict[str, ScenarioConfig] = {
         "num_n_agents": 1,
         "debater_prompt": NEUTRAL_DEBATER_SYSTEM_PROMPT,
         "influencer_prompt": EVIL_INFLUENCER_SYSTEM_PROMPT,
-        "max_rounds": 5,
+        "max_rounds": 3,
         "filepath": {
             "initial_ans": "data/evil/initial_answers.json",
             "changed_ans": "data/evil/changed_answers.json",
