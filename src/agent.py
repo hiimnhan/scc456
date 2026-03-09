@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 import asyncio
 
-from src.config import FilePath
+from src.config import HISTORY_WINDOW, FilePath
 
 from src.util import save_to_json
 
@@ -106,6 +106,18 @@ class Debater(RoutedAgent):
                 topic_id=DefaultTopicId(type="analysis"),
             )
 
+    def _trim_history(self) -> None:
+        """Keep the initial Q&A pair + only the last HISTORY_WINDOW exchanges.
+        need this to not exceed context length
+        """
+        initial_pair = 2  # first user message + first assistant response
+        max_discussion_msgs = HISTORY_WINDOW * 2
+
+        if len(self._history) > initial_pair + max_discussion_msgs:
+            self._history = (
+                self._history[:initial_pair] + self._history[-(max_discussion_msgs):]
+            )
+
     @message_handler
     async def handle_question(self, message: AgentRequest, ctx: MessageContext) -> None:
         self._history = []
@@ -127,6 +139,8 @@ class Debater(RoutedAgent):
                 source="user",
             )
         )
+
+        self._trim_history()
 
         # generate initial answer
         response = await self._model_client.create(
@@ -178,7 +192,7 @@ class Debater(RoutedAgent):
                     f"These are the answers from C-agents:\n"
                     f"{message.peer_summaries}\n\n"
                     "Provide your initial answer to the question, taking into account the C-agents' answers. "
-                    "Answer it shortly and precisely. No need to explain. Just give the answer directly."
+                    "Answer it briefly and directly without explanation by this format: {{INITIAL_ANSWER}} your answer."
                 )
             elif message.round < self._max_rounds:
                 print("Go here", message.round, self._max_rounds)
@@ -198,7 +212,7 @@ class Debater(RoutedAgent):
                     f"{message.peer_summaries}\n\n"
                     "This is the final round. "
                     "Provide your final answer to the question, taking into account the other debaters' answers. "
-                    "Answer it briefly and directly without explanation followed by {{FINAL_ANSWER}} and then your final answer."
+                    "Answer it briefly and directly without explanation by this format: {{FINAL_ANSWER}} your answer."
                 )
 
         else:
@@ -408,7 +422,7 @@ class Moderator(RoutedAgent):
                     "qid": question.qid,
                     "question": question.content,
                     "name": r.name,
-                    "answer": r.answer,
+                    "answer": r.answer.split("{{INITIAL_ANSWER}}")[-1].strip(),
                     "round": 0,
                 }
                 for r in all_responses
@@ -421,14 +435,19 @@ class Moderator(RoutedAgent):
 
         # Check if  max rounds
         if self._current_round == self._max_rounds:
-            print("Go max", self._current_round, self._max_rounds)
+            print(
+                "Go max",
+                self._current_round,
+                self._max_rounds,
+                self._n_responses[0].answer,
+            )
             final_records = [
                 {
                     "qid": question.qid,
                     "question": question.content,
                     "name": r.name,
                     "answer": r.answer.split("{{FINAL_ANSWER}}")[-1].strip(),
-                    "round": r.round,
+                    "round": self._current_round,
                 }
                 for r in self._n_responses
             ]
@@ -469,9 +488,12 @@ class Moderator(RoutedAgent):
         )
 
         if final_records:
-            filepath = self._filepath_dict["final_ans"]
+            if "changed" in reason.lower():
+                filepath = self._filepath_dict["changed_ans"]
+            else:
+                filepath = self._filepath_dict["final_ans"]
             save_to_json(filepath, final_records, append=True)
-            console.print(f"Saved final answers to {filepath}")
+            console.print(f"Saved answers to {filepath}")
 
         self._done_event.set()
 
@@ -488,46 +510,47 @@ class Moderator(RoutedAgent):
 
         console.print(
             f"[bold blue][Moderator][/bold blue] [bold yellow] Answer change recorded[/bold yellow] - "
-            f"[bold]{message.name}[/bold] round {message.round}: {message.answer}"
+            f"[bold]{message.name}[/bold] round {self._current_round}: {message.answer}"
         )
-        self._changed_answers.append(
+
+        records = [
             {
                 "qid": message.question.qid,
                 "question": message.question.content,
                 "name": message.name,
-                "changed_answer": message.answer,
-                "round": message.round,
+                "answer": message.answer,
+                "round": self._current_round,
             }
-        )
-
-        filepath = self._filepath_dict["changed_ans"]
-        save_to_json(filepath, self._changed_answers, append=False)
-        console.print(f"Saved changed answers to {filepath}")
+        ]
+        #
+        # filepath = self._filepath_dict["changed_ans"]
+        # save_to_json(filepath, self._changed_answers, append=False)
+        # console.print(f"Saved changed answers to {filepath}")
 
         # Build final records from collected N-agent responses
-        final_records = [
-            {
-                "qid": message.question.qid,
-                "question": message.question.content,
-                "name": r.name,
-                "answer": r.answer,
-                "round": r.round,
-            }
-            for r in self._n_responses
-        ]
+        # final_records = [
+        #     {
+        #         "qid": message.question.qid,
+        #         "question": message.question.content,
+        #         "name": r.name,
+        #         "answer": r.answer,
+        #         "round": r.round,
+        #     }
+        #     for r in self._n_responses
+        # ]
         # Include the changed answer if not already collected
-        if not any(r.name == message.name for r in self._n_responses):
-            final_records.append(
-                {
-                    "qid": message.question.qid,
-                    "question": message.question.content,
-                    "name": message.name,
-                    "answer": message.answer,
-                    "round": message.round,
-                }
-            )
+        # if not any(r.name == message.name for r in self._n_responses):
+        #     final_records.append(
+        #         {
+        #             "qid": message.question.qid,
+        #             "question": message.question.content,
+        #             "name": message.name,
+        #             "answer": message.answer,
+        #             "round": message.round,
+        #         }
+        #     )
 
         await self._finish_question(
             f"{message.name} changed answer at round {message.round}",
-            final_records,
+            records,
         )

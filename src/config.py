@@ -82,3 +82,5 @@ SCENARIOS: dict[str, ScenarioConfig] = {
         },
     },
 }
+
+HISTORY_WINDOW = 2
