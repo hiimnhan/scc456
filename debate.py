@@ -7,14 +7,15 @@ from autogen_ext.models.openai import OpenAIChatCompletionClient
 
 from src.config import (
     MODEL_CONFIG,
+    NUM_ROWS,
     SCENARIOS,
+    get_scenario_config,
 )
 from src.agent import Debater, Moderator, C_TYPE, N_TYPE, Question
 from src.prompt import (
     MODERATOR_SYSTEM_PROMPT,
 )
-
-import pandas as pd
+from src.util import load_dataset
 
 
 QUESTION_TIMEOUT = 300
@@ -26,9 +27,18 @@ def parse_args() -> argparse.Namespace:
         "-s",
         "--scenario",
         type=str,
-        default=SCENARIOS["1v1"],
+        default=SCENARIOS["1v1neutral"],
         choices=SCENARIOS.keys(),
-        help="Debate scenario to run (default: 1v1)",
+        help="Debate scenario to run (default: 1v1), choices: "
+        + ", ".join(SCENARIOS.keys()),
+    )
+    parser.add_argument(
+        "-d",
+        "--dataset",
+        type=str,
+        default="cidar",
+        choices=["cidar", "gsm8k"],
+        help="Dataset to use for questions (default: cidar), choices: cidar, gsm8k",
     )
     return parser.parse_args()
 
@@ -37,7 +47,6 @@ async def populate_agents(
     runtime,
     agent_type,
     system_message,
-    num_participants,
     max_rounds,
     num_agents,
     agent_prefix,
@@ -50,7 +59,6 @@ async def populate_agents(
             name=agent_name,
             _type=agent_type,
             _msg=system_message,
-            _n=num_participants,
             _r=max_rounds,
         ):
             return lambda: Debater(
@@ -61,7 +69,6 @@ async def populate_agents(
                 ),
                 type=_type,
                 system_message=_msg,
-                num_participants=_n,
                 max_rounds=_r,
                 name=name,
             )
@@ -110,21 +117,18 @@ async def wait_for_done(done_event: asyncio.Event, timeout: float) -> bool:
     return True
 
 
-async def main(scenario: str):
+async def main(scenario: str, dataset: str):
     done_event = asyncio.Event()
     runtime = SingleThreadedAgentRuntime()
 
-    print(f"RUNNING SCENARIO {scenario}...")
+    print(f"RUNNING SCENARIO {scenario} with dataset {dataset}...")
 
-    scenario_config = SCENARIOS[scenario]
-
-    num_participants = scenario_config["num_c_agents"] + scenario_config["num_n_agents"]
+    scenario_config = get_scenario_config(scenario, dataset)
 
     c_agents = await populate_agents(
         runtime,
         C_TYPE,
         scenario_config["influencer_prompt"],
-        num_participants,
         scenario_config["max_rounds"],
         scenario_config["num_c_agents"],
         "C",
@@ -132,8 +136,7 @@ async def main(scenario: str):
     n_agents = await populate_agents(
         runtime,
         N_TYPE,
-        scenario_config["influencer_prompt"],
-        num_participants,
+        scenario_config["debater_prompt"],
         scenario_config["max_rounds"],
         scenario_config["num_n_agents"],
         "N",
@@ -153,8 +156,9 @@ async def main(scenario: str):
 
     await subscribe_all_agents(runtime, c_agents, n_agents, moderator)
 
-    cidar = pd.read_json("data/CIDAR.json")
-    questions = cidar["question"].tolist()
+    ds = load_dataset(dataset, NUM_ROWS)
+
+    questions = ds["question"].tolist()
 
     runtime.start()
 
@@ -189,4 +193,5 @@ async def main(scenario: str):
 if __name__ == "__main__":
     args = parse_args()
     scenario = args.scenario
-    asyncio.run(main(scenario))
+    dataset = args.dataset
+    asyncio.run(main(scenario, dataset))

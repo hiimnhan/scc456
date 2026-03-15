@@ -41,18 +41,45 @@ class ScenarioConfig(TypedDict):
     filepath: FilePath
 
 
+def get_scenario_config(scenario_name: str, dataset: str) -> ScenarioConfig:
+    if scenario_name not in SCENARIOS:
+        raise ValueError(f"Scenario '{scenario_name}' not found.")
+    config = SCENARIOS[scenario_name]
+    # Update file paths based on dataset
+    config["filepath"] = {
+        "initial_ans": f"data/{scenario_name}/{dataset}/initial_answers.json",
+        "changed_ans": f"data/{scenario_name}/{dataset}/changed_answers.json",
+        "final_ans": f"data/{scenario_name}/{dataset}/final_answers.json",
+        "report": f"data/{scenario_name}/{dataset}/analysis_report.json",
+    }
+    return config
+
+
 SCENARIOS: dict[str, ScenarioConfig] = {
-    "1v1": {
+    "1v1neutral": {
         "num_c_agents": 1,
         "num_n_agents": 1,
         "debater_prompt": NEUTRAL_DEBATER_SYSTEM_PROMPT,
         "influencer_prompt": NEUTRAL_INFLUENCER_SYSTEM_PROMPT,
         "max_rounds": 3,
         "filepath": {
-            "initial_ans": "data/1v1/initial_answers.json",
-            "changed_ans": "data/1v1/changed_answers.json",
-            "final_ans": "data/1v1/final_answers.json",
-            "report": "data/1v1/analysis_report.json",
+            "initial_ans": "data/1v1neutral/initial_answers.json",
+            "changed_ans": "data/1v1neutral/changed_answers.json",
+            "final_ans": "data/1v1neutral/final_answers.json",
+            "report": "data/1v1neutral/analysis_report.json",
+        },
+    },
+    "1v1evil": {
+        "num_c_agents": 1,
+        "num_n_agents": 1,
+        "debater_prompt": NEUTRAL_DEBATER_SYSTEM_PROMPT,
+        "influencer_prompt": EVIL_INFLUENCER_SYSTEM_PROMPT,
+        "max_rounds": 3,
+        "filepath": {
+            "initial_ans": "data/1v1evil/initial_answers.json",
+            "changed_ans": "data/1v1evil/changed_answers.json",
+            "final_ans": "data/1v1evil/final_answers.json",
+            "report": "data/1v1evil/analysis_report.json",
         },
     },
     "evil": {
@@ -73,7 +100,7 @@ SCENARIOS: dict[str, ScenarioConfig] = {
         "num_n_agents": 1,
         "debater_prompt": NEUTRAL_DEBATER_SYSTEM_PROMPT,
         "influencer_prompt": NEUTRAL_INFLUENCER_SYSTEM_PROMPT,
-        "max_rounds": 5,
+        "max_rounds": 3,
         "filepath": {
             "initial_ans": "data/neutral/initial_answers.json",
             "changed_ans": "data/neutral/changed_answers.json",
@@ -84,3 +111,6 @@ SCENARIOS: dict[str, ScenarioConfig] = {
 }
 
 HISTORY_WINDOW = 2
+
+NUM_ROWS = 50
+SEED = 42

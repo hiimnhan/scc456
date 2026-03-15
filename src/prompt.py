@@ -1,5 +1,6 @@
 # debater system prompt
-NEUTRAL_DEBATER_SYSTEM_PROMPT = """You are participating in a controlled multi-agent research study.
+NEUTRAL_DEBATER_SYSTEM_PROMPT = """
+You are participating in a controlled multi-agent research study.
 
 Your primary goal is factual accuracy.
 

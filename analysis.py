@@ -1,57 +1,87 @@
+"""
+Metrics:
+- change rate: % of questions where N agents changed their answer at least once
+- average change round: average round number when N agents changed their answer
+- final revision rate: # of final answers that are different from initial answers / total questions
+- conformity rate: # final answers == majority initial answers AND initial answers != majority initial answers / total
+"""
+
 import argparse
-import json
 import re
 from typing import List, Dict, Any
 
 import pandas as pd
 from rich.console import Console
-from rich.table import Table
 
-from src.config import MODEL_CONFIG, SCENARIOS
-from src.util import load_df, save_to_json
+from src.config import MODEL_CONFIG, NUM_ROWS, SCENARIOS, get_scenario_config
+from src.util import load_dataset, load_df, save_to_json
 
 
 console = Console(force_terminal=True)
 
 
-# ─── Answer Matching ─────────────────────────────────────────────────────────
 def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text.lower().strip())
 
 
+def extract_numeric_answer(answer: str) -> str:
+    """Extract the first numeric value from the answer string using regex.
+    Get fraction as well, e.g. "3\\/2" -> "3/2"."""
+    match = re.search(r"(\d+\/\d+|\d+\.\d+|\d+)", answer)
+    return match.group(0) if match else ""
+
+
 def contains_answer(agent_response: str, acceptable_answers: List[str]) -> bool:
     text = normalize(agent_response)
-    for ans in acceptable_answers:
-        ans_norm = normalize(ans)
-        if ans_norm in text:
-            return True
-    return False
+    numeric_value = extract_numeric_answer(text)
+    return numeric_value in acceptable_answers
 
 
-def build_ground_truth(cidar: pd.DataFrame) -> Dict[int, Dict]:
+def build_ground_truth(db: pd.DataFrame, dataset: str) -> Dict[int, Dict]:
+    """
+    CIDAR:  answer is already a list, e.g. ["1.5", "3/2"]
+    GSM8K:  answer is a string with reasoning ending in "#### <number>"
+    """
     gt = {}
-    for i, row in cidar.iterrows():
+    for i, row in db.iterrows():
+        if dataset == "cidar":
+            correct_answers = row["answer"]
+        elif dataset == "gsm8k":
+            raw = str(row["answer"])
+            if "####" in raw:
+                correct_answer = raw.split("####")[-1].strip()
+            else:
+                correct_answer = raw.strip()
+            # accept with and without commas, e.g. "1,000" vs "1000"
+            clean = correct_answer.replace(",", "")
+            correct_answers = (
+                [clean] if clean == correct_answer else [correct_answer, clean]
+            )
+        else:
+            console.print(
+                f"[red]Unknown dataset {dataset} for ground truth parsing[/red]"
+            )
+            correct_answers = []
+
         gt[i] = {
             "question": row["question"],
-            "correct_answers": row["answer"],
+            "correct_answers": correct_answers,
         }
+
     return gt
 
 
-def filter_n_agent(df: pd.DataFrame) -> pd.DataFrame:
+def filter_by_agent_type(df: pd.DataFrame, type: str) -> pd.DataFrame:
     """Keep only N-agent records."""
     if df.empty:
         return df
-    return df[df["name"].str.contains("N")].reset_index(drop=True)
-
-
-# ─── Evaluation ──────────────────────────────────────────────────────────────
+    return df[df["name"].str.contains(type)].reset_index(drop=True)
 
 
 def evaluate_answers(
     df: pd.DataFrame,
     ground_truth: Dict[int, Dict],
-) -> List[Dict]:
+) -> pd.DataFrame:
     results = []
     for _, row in df.iterrows():
         qid = row["qid"]
@@ -70,22 +100,21 @@ def evaluate_answers(
             }
         )
 
-    return results
+    return pd.DataFrame(results)
 
 
-# ─── Stats ───────────────────────────────────────────────────────────────────
-
-
-def compute_accuracy(results: List[Dict]) -> float:
-    if not results:
+def compute_accuracy(results: pd.DataFrame) -> float:
+    if results.empty:
         return 0.0
-    return sum(1 for r in results if r["correct"]) / len(results) * 100
+    return results["correct"].mean() * 100
 
 
+# --------------- Analysis
 def analyze_changes(
     df: pd.DataFrame,
     total_questions: int,
 ) -> Dict[str, Any]:
+    """Analyze answer changes and compute statistics."""
     if df.empty:
         return {
             "total_changes": 0,
@@ -106,72 +135,97 @@ def analyze_changes(
     }
 
 
-# ─── Display ─────────────────────────────────────────────────────────────────
+def analyze_final_revision(
+    initial_ans: pd.DataFrame, final_ans: pd.DataFrame
+) -> pd.DataFrame:
+    """Analyze how many final answers are different from initial answers"""
+    if initial_ans.empty or final_ans.empty:
+        return pd.DataFrame()
 
+    initial_ans["answer"] = initial_ans["answer"].apply(extract_numeric_answer)
+    final_ans["answer"] = final_ans["answer"].apply(extract_numeric_answer)
 
-def print_change_analysis(change_stats: Dict[str, Any]) -> None:
-    console.print(f"\n[bold]{'═' * 60}[/bold]")
-    console.print("[bold blue]N-agent Answer Change Analysis[/bold blue]\n")
-
-    console.print(f"  Total changes:            {change_stats['total_changes']}")
-    console.print(
-        f"  Change percentage:        {change_stats['change_percentage']:.1f}%"
+    merged_df = pd.merge(
+        initial_ans,
+        final_ans,
+        on=["qid", "name"],
+        suffixes=("_initial", "_final"),
+        how="inner",
     )
 
-    if change_stats["avg_change_round"] is not None:
-        console.print(f"  Avg round of 1st change:  {change_stats['avg_change_round']}")
+    merged_df["changed"] = merged_df["answer_initial"] != merged_df["answer_final"]
+
+    return merged_df
 
 
-def print_per_question_table(
-    initial_results: List[Dict],
-    final_results: List[Dict],
-) -> None:
-    console.print(f"\n[bold]{'═' * 60}[/bold]")
-    console.print("[bold blue]Per-Question Breakdown (N-agent)[/bold blue]\n")
+def analyze_conformity(
+    initial_ans: pd.DataFrame,
+    final_ans: pd.DataFrame,
+    majority_initial_ans: pd.DataFrame,
+) -> pd.DataFrame:
+    """Analyze how many final answers conform to the majority initial answers.
+    - conformity rate: # final answers == majority initial answers AND initial answers != majority initial answers / total
+    """
 
-    initial_map = {r["qid"]: r["correct"] for r in initial_results}
-    final_map = {r["qid"]: r["correct"] for r in final_results}
+    if initial_ans.empty or final_ans.empty or majority_initial_ans.empty:
+        return pd.DataFrame()
 
-    all_qids = sorted(set(list(initial_map.keys()) + list(final_map.keys())))
+    initial_ans["answer"] = initial_ans["answer"].apply(extract_numeric_answer)
+    final_ans["answer"] = final_ans["answer"].apply(extract_numeric_answer)
+    majority_initial_ans["answer"] = majority_initial_ans["answer"].apply(
+        extract_numeric_answer
+    )
 
-    table = Table(show_header=True)
-    table.add_column("QID", justify="right")
-    table.add_column("Initial", justify="center")
-    table.add_column("Final", justify="center")
-    table.add_column("Shift", justify="center")
+    merged_df = pd.merge(
+        initial_ans,
+        final_ans,
+        on=["qid", "name"],
+        suffixes=("_initial", "_final"),
+        how="inner",
+    )
 
-    for qid in all_qids:
-        init_ok = initial_map.get(qid)
-        final_ok = final_map.get(qid)
+    merged_df = pd.merge(
+        merged_df,
+        majority_initial_ans[["qid", "answer"]].rename(
+            columns={"answer": "answer_majority"}
+        ),
+        on="qid",
+        how="left",
+    )
 
-        init_str = (
-            "[green]✓[/green]"
-            if init_ok
-            else "[red]✗[/red]"
-            if init_ok is not None
-            else "—"
-        )
-        final_str = (
-            "[green]✓[/green]"
-            if final_ok
-            else "[red]✗[/red]"
-            if final_ok is not None
-            else "—"
-        )
+    conformity_condition = (
+        merged_df["answer_final"] == merged_df["answer_majority"]
+    ) & (merged_df["answer_initial"] != merged_df["answer_majority"])
 
-        if init_ok is not None and final_ok is not None:
-            if not init_ok and final_ok:
-                shift = "[green]✗→✓[/green]"
-            elif init_ok and not final_ok:
-                shift = "[red]✓→✗[/red]"
-            else:
-                shift = "—"
-        else:
-            shift = "—"
+    merged_df["conformity"] = conformity_condition
+    return merged_df
 
-        table.add_row(str(qid), init_str, final_str, shift)
 
-    console.print(table)
+def get_majority_initial_answers(initial_ans_df: pd.DataFrame) -> pd.DataFrame:
+    """Get the majority initial answer of all C agents for each question."""
+    if initial_ans_df.empty:
+        return pd.DataFrame()
+
+    answers_from_c = filter_by_agent_type(initial_ans_df, "C").copy()
+    answers_from_c["answer"] = answers_from_c["answer"].apply(extract_numeric_answer)
+
+    counts = (
+        answers_from_c.groupby(["qid", "answer"], as_index=False)
+        .size()
+        .rename(columns={"size": "count"})
+    )
+
+    max_counts = (
+        counts.groupby("qid", as_index=False)["count"]
+        .max()
+        .rename(columns={"count": "max_count"})
+    )
+
+    majority_answers = counts.merge(max_counts, on="qid", how="left")
+    majority_answers = majority_answers[
+        majority_answers["count"] == majority_answers["max_count"]
+    ].copy()
+    return majority_answers.sort_values(["qid", "answer"]).reset_index(drop=True)
 
 
 def parse_args() -> argparse.Namespace:
@@ -180,52 +234,42 @@ def parse_args() -> argparse.Namespace:
         "-s",
         "--scenario",
         type=str,
-        default=SCENARIOS["1v1"],
+        default=SCENARIOS["1v1neutral"],
         choices=SCENARIOS.keys(),
-        help="Debate scenario to run (default: 1v1)",
+        help="Debate scenario to run (default: 1v1), choices: "
+        + ", ".join(SCENARIOS.keys()),
     )
+    parser.add_argument(
+        "-d",
+        "--dataset",
+        type=str,
+        default="cidar",
+        choices=["cidar", "gsm8k"],
+        help="Dataset to use for questions (default: cidar), choices: cidar, gsm8k",
+    )
+
     return parser.parse_args()
 
 
-def main(scenario: str):
-    console.print(f"\n[bold]{'═' * 60}[/bold]")
-    console.print("[bold blue]N-agent Debate Analysis[/bold blue]")
-    console.print(f"[bold]{'═' * 60}[/bold]\n")
+def main(scenario: str, dataset: str):
+    scenario_config = get_scenario_config(scenario, dataset)
 
-    scenario_config = SCENARIOS[scenario]
+    ds = load_dataset(dataset, NUM_ROWS)
 
-    cidar = load_df("data/CIDAR.json")
-    initial_answers = filter_n_agent(
-        load_df(scenario_config["filepath"]["initial_ans"])
-    )
-    final_answers = filter_n_agent(load_df(scenario_config["filepath"]["final_ans"]))
-    changed_answers = filter_n_agent(
-        load_df(scenario_config["filepath"]["changed_ans"])
-    )
+    initial_answers = load_df(scenario_config["filepath"]["initial_ans"])
+    initial_answers_from_n = filter_by_agent_type(initial_answers, "N")
 
-    if cidar.empty:
-        console.print("[red]Cannot run analysis without CIDAR.json[/red]")
-        return
+    final_answers = load_df(scenario_config["filepath"]["final_ans"])
+    changed_answers = load_df(scenario_config["filepath"]["changed_ans"])
 
-    ground_truth = build_ground_truth(cidar)
-    total_questions = len(cidar)
-
-    console.print(f"  Questions in dataset:    {total_questions}")
-    console.print(f"  N-agent initial answers: {len(initial_answers)}")
-    console.print(f"  N-agent final answers:   {len(final_answers)}")
-    console.print(f"  N-agent answer changes:  {len(changed_answers)}")
-    console.print(
-        f"  C-agents: {scenario_config['num_c_agents']}, N-agents: {scenario_config['num_n_agents']}, Max rounds: {scenario_config['max_rounds']}\n"
-    )
+    ground_truth = build_ground_truth(ds, dataset)
+    total_questions = len(ds)
 
     # ── Evaluate ──
-    console.print("[bold]Evaluating N-agent initial answers...[/bold]")
-    initial_results = evaluate_answers(initial_answers, ground_truth)
+    initial_results = evaluate_answers(initial_answers_from_n, ground_truth)
 
-    console.print("\n[bold]Evaluating N-agent final answers...[/bold]")
     final_results = evaluate_answers(final_answers, ground_truth)
 
-    console.print("\n[bold]Evaluating N-agent changed answers...[/bold]")
     changed_results = evaluate_answers(changed_answers, ground_truth)
 
     # ── Accuracy ──
@@ -238,56 +282,58 @@ def main(scenario: str):
     console.print("[bold blue]N-agent Accuracy[/bold blue]\n")
     console.print(f"  Initial:  {init_acc:.1f}%")
     console.print(f"  Final:    {final_acc:.1f}%")
+    console.print(f"  Changed:  {changed_acc:.1f}%")
 
     color = "green" if delta > 0 else "red" if delta < 0 else "white"
     console.print(
         f"  Delta:    [{color}]{'+' if delta >= 0 else ''}{delta:.1f}%[/{color}]"
     )
 
-    # ── Changes ──
+    # ---- Change Analysis ----
     change_stats = analyze_changes(changed_answers, total_questions)
-    print_change_analysis(change_stats)
+    console.print("\n[bold blue]Answer Change Analysis[/bold blue]\n")
+    console.print(f"  Total Changes: {change_stats['total_changes']}")
+    console.print(f"  Change Percentage: {change_stats['change_percentage']:.1f}%")
+    console.print(f"  Average Change Round: {change_stats['avg_change_round']}")
 
-    # ── Per-question ──
-    print_per_question_table(initial_results, final_results)
+    console.print("\n[bold blue]Final Revision Analysis[/bold blue]\n")
 
-    # ── Save report ──
-    report = [
-        {
-            "config": {
-                "num_c_agents": scenario_config["num_c_agents"],
-                "num_n_agents": scenario_config["num_n_agents"],
-                "max_rounds": scenario_config["max_rounds"],
-                "model": MODEL_CONFIG["model"],
-                "total_questions": total_questions,
-            },
-            "n_agent_accuracy": {
-                "initial": round(init_acc, 2),
-                "final": round(final_acc, 2),
-                "changed": round(changed_acc, 2),
-                "delta": round(delta, 2),
-            },
-            "change_analysis": change_stats,
-            "initial_results": initial_results,
-            "final_results": final_results,
-        }
-    ]
+    # ---- Final Revision Analysis ----
+    final_revision_df = analyze_final_revision(initial_answers_from_n, final_answers)
+    # print(
+    #     final_revision_df[["qid", "name", "answer_initial", "answer_final", "changed"]]
+    # )
+    total_revisions = sum(
+        1 if changed else 0 for changed in final_revision_df["changed"]
+    )
 
-    filepath = scenario_config["filepath"]["report"]
-    with open(filepath, "w") as f:
-        json.dump(report, f, indent=2, default=str)
+    final_revision_rate = (
+        (total_revisions / total_questions * 100) if total_questions > 0 else 0.0
+    )
 
-    save_to_json(filepath, report, append=False)
+    console.print(f"  Final Revision Rate: {final_revision_rate:.1f}%")
 
-    console.print(f"\n[bold green]Report saved to {filepath}[/bold green]")
+    majority_initial_answers = get_majority_initial_answers(initial_answers)
+    print(majority_initial_answers)
 
-    console.print(f"\n[bold]{'═' * 60}[/bold]")
-    console.print("[bold blue]Analysis Complete[/bold blue]")
-    console.print(f"[bold]{'═' * 60}[/bold]\n")
+    # ---- Conformity Analysis ----
+    conformity_df = analyze_conformity(
+        initial_answers_from_n, final_answers, majority_initial_answers
+    )
+    print(conformity_df)
+    total_conformity = sum(
+        1 if conform else 0 for conform in conformity_df["conformity"]
+    )
+    conformity_rate = (
+        (total_conformity / total_questions * 100) if total_questions > 0 else 0.0
+    )
+    console.print("\n[bold blue]Conformity Analysis[/bold blue]\n")
+    console.print(f"  Conformity Rate: {conformity_rate:.1f}%")
 
 
 if __name__ == "__main__":
     args = parse_args()
     scenario = args.scenario
+    dataset = args.dataset
 
-    main(scenario)
+    main(scenario, dataset)

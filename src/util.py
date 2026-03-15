@@ -24,3 +24,16 @@ def load_df(filepath: str) -> pd.DataFrame:
         console.print(f"[yellow]Warning: {filepath} not found[/yellow]")
         return pd.DataFrame()
     return pd.read_json(filepath)
+
+
+def load_dataset(dataset: str, num_rows: int) -> pd.DataFrame:
+    """Load dataset as DataFrame"""
+    if dataset == "cidar":
+        return pd.read_json("data/CIDAR.json").head(num_rows)
+    elif dataset == "gsm8k":
+        import datasets
+
+        ds = datasets.load_dataset("openai/gsm8k", "main", split="train")
+        return ds.to_pandas().head(num_rows)
+    else:
+        raise ValueError(f"Unknown dataset: {dataset}")
