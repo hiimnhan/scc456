@@ -82,27 +82,27 @@ async def subscribe_all_agents(runtime, c_agents, n_agents, moderator):
     """
     No peer-to-peer — all communication goes through the Moderator.
     Topics:
-      questions   → Moderator       (Question from main)
-      broadcast_c → all C-agents     (AgentRequest / RoundContext from Moderator)
-      broadcast_n → all N-agents     (RoundContext from Moderator)
-      responses   → Moderator        (AgentResponse from all debaters)
-      analysis    → Moderator        (ChangedResponse from N-agents)
+      questions   -> Moderator       (Question from main)
+      broadcast_c -> all C-agents     (AgentRequest / RoundContext from Moderator)
+      broadcast_n -> all N-agents     (RoundContext from Moderator)
+      responses   -> Moderator        (AgentResponse from all debaters)
+      analysis    -> Moderator        (ChangedResponse from N-agents)
     """
-    # Question → Moderator
+    # Question -> Moderator
     await runtime.add_subscription(TypeSubscription("questions", moderator.type))
 
-    # Broadcast → C-agents
+    # Broadcast -> C-agents
     for agent in c_agents:
         await runtime.add_subscription(TypeSubscription("broadcast_c", agent.type))
 
-    # Broadcast → N-agents
+    # Broadcast -> N-agents
     for agent in n_agents:
         await runtime.add_subscription(TypeSubscription("broadcast_n", agent.type))
 
-    # All debater responses → Moderator
+    # All debater responses -> Moderator
     await runtime.add_subscription(TypeSubscription("responses", moderator.type))
 
-    # Changed answers → Moderator
+    # Changed answers -> Moderator
     await runtime.add_subscription(TypeSubscription("analysis", moderator.type))
 
 
