@@ -314,13 +314,11 @@ def main(scenario: str, dataset: str):
     console.print(f"  Final Revision Rate: {final_revision_rate:.1f}%")
 
     majority_initial_answers = get_majority_initial_answers(initial_answers)
-    print(majority_initial_answers)
 
     # ---- Conformity Analysis ----
     conformity_df = analyze_conformity(
         initial_answers_from_n, final_answers, majority_initial_answers
     )
-    print(conformity_df)
     total_conformity = sum(
         1 if conform else 0 for conform in conformity_df["conformity"]
     )
